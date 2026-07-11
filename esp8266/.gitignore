@@ -4,3 +4,12 @@
 .vscode/launch.json
 .vscode/ipch
 config.ini
+
+# PlatformIO
+.pio/
+build/
+.vscode/
+
+# Fichiers de backup ou temporaires
+*.backup
+*.DS_Store
