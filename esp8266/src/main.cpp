@@ -205,7 +205,10 @@ void processNetworkFSM() {
                     // L'API publie la consigne avec le flag retain : le broker
                     // renvoie la dernière vitesse dès l'abonnement, donc le
                     // ventilateur reprend son régime après un redémarrage.
-                    mqttClient.subscribe(topic_command);
+                    // QoS 1 (at least once) : une consigne peut arriver en
+                    // double sur un lien instable, sans conséquence puisque
+                    // ré-appliquer le même pourcentage est idempotent.
+                    mqttClient.subscribe(topic_command, 1);
                     netState = NET_CONNECTED;
                 } else {
                     Serial.printf("Echec MQTT rc=%d. Bascule en Cooldown.\n", mqttClient.state());
