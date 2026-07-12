@@ -116,6 +116,12 @@ const SPEED_PRESETS = [0, 25, 50, 75, 100];
 // évite de mitrailler l'API à chaque pixel parcouru.
 const SLIDER_DEBOUNCE_MS = 350;
 
+// Fenêtre pendant laquelle on ignore la consigne reçue du contrôleur après
+// notre propre envoi : la télémétrie est émise à 1 Hz, un tick antérieur à
+// l'application de notre consigne peut donc arriver juste après elle et
+// ferait faire un aller-retour au curseur.
+const REMOTE_SYNC_GRACE_MS = 2000;
+
 async function sendFanSpeed(speed: number): Promise<ApiSuccess> {
   const response = await fetch('/api/fan', {
     method: 'POST',
@@ -157,6 +163,31 @@ export default function App() {
   // l'utilisateur n'a pas touché au curseur (interactedRef).
   const lastSentRef = useRef<number | null>(null);
   const interactedRef = useRef(false);
+
+  // Miroirs en ref pour le flux SSE (effet monté une seule fois : les états
+  // capturés par sa closure seraient figés au premier rendu).
+  const targetRef = useRef(0);
+  const pendingRef = useRef(false);
+  const lastSentAtRef = useRef(0);
+
+  useEffect(() => {
+    targetRef.current = target;
+  }, [target]);
+
+  // Adopte une consigne venue d'ailleurs (autre appareil, consigne retenue
+  // rejouée au contrôleur...) pour garder tous les curseurs synchronisés.
+  // Jamais pendant une manipulation locale : ni glissement/debounce en cours,
+  // ni requête en vol, ni dans la fenêtre de grâce qui suit notre envoi.
+  const adoptRemotePercent = (percent: number) => {
+    if (pendingRef.current) return;
+    if (Date.now() - lastSentAtRef.current < REMOTE_SYNC_GRACE_MS) return;
+    if (interactedRef.current && targetRef.current !== lastSentRef.current) return;
+    if (targetRef.current === percent) return;
+    // Aligne aussi la consigne "déjà transmise" pour que le debounce ne
+    // renvoie pas en écho la valeur qu'on vient de recevoir.
+    lastSentRef.current = percent;
+    setTarget(percent);
+  };
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -217,7 +248,16 @@ export default function App() {
             rpm: typeof data.rpm === 'number' ? data.rpm : null,
             timestamp: data.timestamp ? new Date(data.timestamp) : new Date()
           });
+          if (typeof data.percent === 'number') {
+            adoptRemotePercent(data.percent);
+          }
           return;
+        }
+        // Acquittement d'une consigne : synchronisation immédiate du curseur
+        // (sans attendre le prochain tick de télémétrie) si elle vient d'un
+        // autre appareil.
+        if (data.event === 'speed_set' && typeof data.percent === 'number') {
+          adoptRemotePercent(data.percent);
         }
         const { label, isError } = describeEspEvent(data);
         // Calculé hors de la closure : le rétrécissement de type du `return`
@@ -248,6 +288,8 @@ export default function App() {
 
   const runCommand = async (speed: number) => {
     lastSentRef.current = speed;
+    lastSentAtRef.current = Date.now();
+    pendingRef.current = true;
     setRequestState('pending');
     setPendingSpeed(speed);
 
@@ -277,6 +319,10 @@ export default function App() {
       setLogs((currentLogs) => [entry, ...currentLogs].slice(0, 8));
       setRequestState('error');
     } finally {
+      // La fenêtre de grâce court à partir de la fin de la requête : la
+      // télémétrie a ensuite REMOTE_SYNC_GRACE_MS pour refléter la consigne.
+      lastSentAtRef.current = Date.now();
+      pendingRef.current = false;
       setPendingSpeed(null);
     }
   };
