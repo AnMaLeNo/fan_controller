@@ -1,83 +1,256 @@
 #include <Arduino.h>
+#include <ESP8266WiFi.h>
+#include <PubSubClient.h>
+
+// Configuration
+const char* ssid = WIFI_SSID;
+const char* password = WIFI_PASS;
+const char* mqtt_server = MQTT_SERVER;
+const uint16_t mqtt_port = 1883;
+
+// Topiques MQTT
+const char* topic_command = "bureau/fan/speed/set";
+const char* topic_state   = "bureau/fan/log";
 
 // Définition des constantes d'assignation matérielle
-const uint8_t PIN_PWM_VENTILATEUR = 5;  
-const uint8_t PIN_TACHYMETRE = 4;       
+const uint8_t PIN_PWM_VENTILATEUR = 5;
+const uint8_t PIN_TACHYMETRE = 4;
+
+WiFiClient wifiNetworkClient;
+PubSubClient mqttClient(wifiNetworkClient);
 
 // Registre volatile pour l'ISR
-volatile unsigned int compteurImpulsions = 0; 
+volatile unsigned int compteurImpulsions = 0;
 volatile unsigned long dernierTempsImpulsion = 0; // Allocation mémoire requise pour le filtre temporel
 
-// Variables d'état pour la routine de caractérisation
+// Fenêtre d'intégration du tachymètre et état publié dans la télémétrie
 unsigned long tempsPrecedent = 0;
-uint8_t etatBalayage = 0; 
-// État 0 : Phase de stabilisation (4000 ms)
-// État 1 : Phase d'intégration et journalisation (1000 ms)
+const uint32_t FENETRE_INTEGRATION = 1000;
+int vitesseCourante = 0; // Consigne appliquée (0-100)
+unsigned int rpmCourant = 0;
+
+// Définition des états de l'automate réseau (FSM)
+enum NetworkState {
+    NET_INIT,
+    NET_WIFI_CONNECTING,
+    NET_WIFI_WAIT,
+    NET_MQTT_CONNECTING,
+    NET_CONNECTED,
+    NET_COOLDOWN
+};
+
+NetworkState netState = NET_INIT;
+uint32_t lastNetworkAttempt = 0;
+// Timeout d'association WiFi + DHCP : assez large pour les box lentes (sinon
+// l'ESP abandonne avant la fin de la négociation et boucle indéfiniment).
+const uint32_t WIFI_CONNECT_TIMEOUT = 20000;
+// Délai de temporisation avant une nouvelle tentative après un échec.
+const uint32_t COOLDOWN_DURATION = 5000;
+
+// Dimensionné pour le plus long JSON (telemetry avec percent + rpm + ts 32 bits).
+char buffer[96];
+const uint16_t MESSAGE_MAX_LENGTH = 8;
+
+// Déclaration préalable des fonctions
+void definirVitesse(int pourcentage);
+void handleTachymetre();
+void processNetworkFSM();
 
 // 3. Filtrage temporel actif en mémoire IRAM
 IRAM_ATTR void compterImpulsion() {
-  unsigned long tempsActuel = micros();
-  
-  // Filtre passe-bas logiciel : Temps mort de 8000 us
-  if (tempsActuel - dernierTempsImpulsion > 8000) {
-    compteurImpulsions++;
-    dernierTempsImpulsion = tempsActuel;
-  }
+    unsigned long tempsActuel = micros();
+
+    // Filtre passe-bas logiciel : Temps mort de 8000 us
+    if (tempsActuel - dernierTempsImpulsion > 8000) {
+        compteurImpulsions++;
+        dernierTempsImpulsion = tempsActuel;
+    }
 }
 
 void initialiserVentilateur() {
-  analogWriteFreq(25000); 
+    analogWriteFreq(25000);
 }
 
 void definirVitesse(int pourcentage) {
-  // Saturation de sécurité de la variable d'entrée
-  if (pourcentage < 0) pourcentage = 0;
-  if (pourcentage > 100) pourcentage = 100;
-  
-  // Interpolation linéaire vers la résolution du timer matériel (10 bits)
-  int valeurPwm = map(pourcentage, 0, 100, 0, 1023);
-  
-  // Configuration de la topologie de sortie et activation de la modulation
-  analogWriteMode(PIN_PWM_VENTILATEUR, valeurPwm, true);
-  analogWrite(PIN_PWM_VENTILATEUR, valeurPwm); // Directive de commutation activée
+    // Saturation de sécurité de la variable d'entrée
+    if (pourcentage < 0) pourcentage = 0;
+    if (pourcentage > 100) pourcentage = 100;
+
+    // Interpolation linéaire vers la résolution du timer matériel (10 bits)
+    int valeurPwm = map(pourcentage, 0, 100, 0, 1023);
+
+    // Configuration de la topologie de sortie et activation de la modulation
+    analogWriteMode(PIN_PWM_VENTILATEUR, valeurPwm, true);
+    analogWrite(PIN_PWM_VENTILATEUR, valeurPwm); // Directive de commutation activée
+
+    vitesseCourante = pourcentage;
 }
 
-void setup() {
-  Serial.begin(115200);
-
-  // 2. Correction du dépassement de capacité par alignement de la plage
-  analogWriteRange(1023);
-
-  initialiserVentilateur();
-  pinMode(PIN_TACHYMETRE, INPUT);
-  attachInterrupt(digitalPinToInterrupt(PIN_TACHYMETRE), compterImpulsion, FALLING);
-  
-  Serial.println("Initialisation du protocole d'acquisition de la fonction de transfert...");
-  Serial.println("PWM(%)\tRPM"); // En-tête tabulaire pour exportation
-  
-  definirVitesse(35);
-  tempsPrecedent = millis();
+// Convertit le payload en consigne 0-100. Refuse tout ce qui n'est pas un
+// entier pur dans la plage (payload vide, caractères parasites, hors bornes).
+bool parseVitesse(const char* message, int* vitesse) {
+    if (message[0] == '\0') return false;
+    char* fin = nullptr;
+    long valeur = strtol(message, &fin, 10);
+    if (*fin != '\0') return false;
+    if (valeur < 0 || valeur > 100) return false;
+    *vitesse = (int)valeur;
+    return true;
 }
 
-void loop() {
-  unsigned long tempsActuel = millis();
-  
-  // Évaluation de la fenêtre d'intégration (1000 ms)
-  if (tempsActuel - tempsPrecedent >= 1000) {
-    
+void callback(char* topic, byte* payload, unsigned int length) {
+    char message[MESSAGE_MAX_LENGTH + 1];
+    if (length > MESSAGE_MAX_LENGTH) {
+        mqttClient.publish(topic_state, "{\"event\":\"error\",\"reason\":\"payload_too_large\"}");
+        Serial.printf("payload trop grand, size: %d, max: %d\n", length, MESSAGE_MAX_LENGTH);
+        return;
+    }
+
+    memcpy(message, payload, length);
+    message[length] = '\0';
+    Serial.printf("Message reçu [%s] %s\n", topic, message);
+
+    if (strcmp(topic, topic_command) == 0) {
+        int vitesse = 0;
+        if (parseVitesse(message, &vitesse)) {
+            definirVitesse(vitesse);
+            snprintf(buffer, sizeof(buffer),
+                     "{\"event\":\"speed_set\",\"percent\":%d,\"ts\":%lu}", vitesse, millis());
+            mqttClient.publish(topic_state, buffer);
+        } else {
+            mqttClient.publish(topic_state, "{\"event\":\"error\",\"reason\":\"invalid_speed\"}");
+            Serial.printf("Consigne [%s] invalide\n", message);
+        }
+    }
+}
+
+// Intègre les impulsions du tachymètre sur la fenêtre de 1 s puis publie la
+// télémétrie (consigne + RPM) sur le topic d'état.
+void handleTachymetre() {
+    unsigned long tempsActuel = millis();
+    if (tempsActuel - tempsPrecedent < FENETRE_INTEGRATION) return;
+
     // Transfert atomique du registre dans une section critique
     noInterrupts();
     unsigned int impulsionsCopiees = compteurImpulsions;
     compteurImpulsions = 0;
     interrupts();
-    
+
     // Résolution : 2 impulsions/révolution, fenêtre d'intégration de 1 Hz
-    unsigned int rpm = impulsionsCopiees * 30;
-    
-    // Transmission des données de télémétrie sur le bus UART
-    Serial.println(rpm);
-    
+    rpmCourant = impulsionsCopiees * 30;
+
     // Réarmement du registre d'état temporel
     tempsPrecedent = tempsActuel;
-  }
+
+    if (mqttClient.connected()) {
+        snprintf(buffer, sizeof(buffer),
+                 "{\"event\":\"telemetry\",\"percent\":%d,\"rpm\":%u,\"ts\":%lu}",
+                 vitesseCourante, rpmCourant, millis());
+        mqttClient.publish(topic_state, buffer);
+    }
+
+    // Transmission des données de télémétrie sur le bus UART
+    Serial.printf("%d%%\t%u RPM\n", vitesseCourante, rpmCourant);
+}
+
+void processNetworkFSM() {
+    uint32_t now = millis();
+
+    switch (netState) {
+        case NET_INIT:
+            WiFi.mode(WIFI_STA);
+            WiFi.setAutoConnect(false);     // Désactivation de la FSM interne d'Espressif (L2)
+            WiFi.setAutoReconnect(false);   // Reprise du contrôle logiciel absolu de la couche liaison
+            netState = NET_WIFI_CONNECTING;
+            break;
+
+        case NET_WIFI_CONNECTING:
+            Serial.printf("Connexion au WiFi: %s\n", ssid);
+            WiFi.begin(ssid, password);
+            lastNetworkAttempt = now;
+            netState = NET_WIFI_WAIT;
+            break;
+
+        case NET_WIFI_WAIT:
+            if (WiFi.status() == WL_CONNECTED) {
+                Serial.printf("\nWiFi connecté. IP: %s\n", WiFi.localIP().toString().c_str());
+                netState = NET_MQTT_CONNECTING;
+            } else if (now - lastNetworkAttempt >= WIFI_CONNECT_TIMEOUT) {
+                Serial.println("\nTimeout WiFi. Bascule en Cooldown.");
+                WiFi.disconnect();
+                lastNetworkAttempt = now;
+                netState = NET_COOLDOWN;
+            }
+            break;
+
+        case NET_MQTT_CONNECTING:
+            if (WiFi.status() != WL_CONNECTED) {
+                netState = NET_WIFI_CONNECTING;
+                break;
+            }
+
+            {
+                String clientId = "ESP8266Fan-" + WiFi.macAddress();
+                clientId.replace(":", "");
+                Serial.printf("Tentative MQTT %s:%u\n", mqtt_server, mqtt_port);
+
+                // Appel synchrone encapsulé - Blocage borné par le timeout LwIP/PubSubClient
+                if (mqttClient.connect(clientId.c_str())) {
+                    Serial.println("Connecté au serveur MQTT !");
+                    // L'API publie la consigne avec le flag retain : le broker
+                    // renvoie la dernière vitesse dès l'abonnement, donc le
+                    // ventilateur reprend son régime après un redémarrage.
+                    mqttClient.subscribe(topic_command);
+                    netState = NET_CONNECTED;
+                } else {
+                    Serial.printf("Echec MQTT rc=%d. Bascule en Cooldown.\n", mqttClient.state());
+                    lastNetworkAttempt = now;
+                    netState = NET_COOLDOWN;
+                }
+            }
+            break;
+
+        case NET_CONNECTED:
+            if (WiFi.status() != WL_CONNECTED || !mqttClient.connected()) {
+                Serial.println("Perte de liaison (L2 ou L7).");
+                netState = NET_COOLDOWN;
+                lastNetworkAttempt = now;
+            } else {
+                mqttClient.loop(); // Traitement des buffers réseau entrants
+            }
+            break;
+
+        case NET_COOLDOWN:
+            // Interdiction stricte de toute opération réseau pendant la fenêtre de temporisation
+            if (now - lastNetworkAttempt >= COOLDOWN_DURATION) {
+                netState = (WiFi.status() == WL_CONNECTED) ? NET_MQTT_CONNECTING : NET_WIFI_CONNECTING;
+            }
+            break;
+    }
+}
+
+void setup() {
+    Serial.begin(115200);
+
+    // 2. Correction du dépassement de capacité par alignement de la plage
+    analogWriteRange(1023);
+
+    initialiserVentilateur();
+    pinMode(PIN_TACHYMETRE, INPUT);
+    attachInterrupt(digitalPinToInterrupt(PIN_TACHYMETRE), compterImpulsion, FALLING);
+
+    // État nominal au démarrage : ventilateur à l'arrêt tant qu'aucune consigne
+    // n'est reçue (la consigne retenue par le broker arrive dès la connexion MQTT).
+    definirVitesse(0);
+
+    mqttClient.setServer(mqtt_server, mqtt_port);
+    mqttClient.setCallback(callback);
+
+    tempsPrecedent = millis();
+}
+
+void loop() {
+    // Ordonnancement coopératif à complexité amortie O(1)
+    handleTachymetre();    // Intégration tachymétrique + télémétrie
+    processNetworkFSM();   // Traitement asynchrone non-bloquant du vecteur réseau
 }
