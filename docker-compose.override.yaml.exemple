@@ -1,0 +1,25 @@
+services:
+  api:
+    build:
+      context: ./fan-api
+      target: development
+    environment:
+      - NODE_ENV=development
+    ports:
+      # 3001 : le 3000 est déjà pris par l'API de pc-power-controller en dev.
+      - "3001:3000"
+    volumes:
+      - ./fan-api:/usr/src/app
+      - /usr/src/app/node_modules
+  frontend:
+    build:
+      context: ./frontend
+      target: development
+    environment:
+      - VITE_API_PROXY_TARGET=http://api:3000
+    ports:
+      # 5175 : le 5174 est déjà pris par le frontend de pc-power-controller en dev.
+      - "5175:5173"
+    volumes:
+      - ./frontend:/usr/src/app
+      - /usr/src/app/node_modules
