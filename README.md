@@ -28,6 +28,7 @@ L'interface web fixe une consigne de vitesse (0-100 %) via un curseur ou des pre
 |---|---|---|
 | `bureau/fan/speed/set` | API → ESP | Consigne `0`-`100` (message retenu) |
 | `bureau/fan/log` | ESP → API | JSON : `speed_set` (acquittement), `telemetry` (consigne + RPM, 1 Hz), `error` |
+| `bureau/fan/status` | ESP → API | Présence : `online` (naissance) / `offline` (Last Will), messages retenus |
 
 ## Installation & Lancement
 

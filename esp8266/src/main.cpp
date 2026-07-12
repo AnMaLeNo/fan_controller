@@ -11,6 +11,10 @@ const uint16_t mqtt_port = 1883;
 // Topiques MQTT
 const char* topic_command = "bureau/fan/speed/set";
 const char* topic_state   = "bureau/fan/log";
+// Présence : "online" publié à la connexion, "offline" déposé par le broker
+// via le Last Will si la liaison meurt (~1,5x le keepalive). Retenu, pour que
+// tout abonné connaisse l'état courant dès sa souscription.
+const char* topic_status  = "bureau/fan/status";
 
 // Définition des constantes d'assignation matérielle
 const uint8_t PIN_PWM_VENTILATEUR = 5;
@@ -199,9 +203,12 @@ void processNetworkFSM() {
                 clientId.replace(":", "");
                 Serial.printf("Tentative MQTT %s:%u\n", mqtt_server, mqtt_port);
 
-                // Appel synchrone encapsulé - Blocage borné par le timeout LwIP/PubSubClient
-                if (mqttClient.connect(clientId.c_str())) {
+                // Appel synchrone encapsulé - Blocage borné par le timeout LwIP/PubSubClient.
+                // Le Last Will (QoS 1, retenu) est déposé auprès du broker à la connexion.
+                if (mqttClient.connect(clientId.c_str(), topic_status, 1, true, "offline")) {
                     Serial.println("Connecté au serveur MQTT !");
+                    // Message de naissance : annule l'éventuel "offline" retenu.
+                    mqttClient.publish(topic_status, "online", true);
                     // L'API publie la consigne avec le flag retain : le broker
                     // renvoie la dernière vitesse dès l'abonnement, donc le
                     // ventilateur reprend son régime après un redémarrage.
