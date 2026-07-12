@@ -136,8 +136,12 @@ void handleTachymetre() {
     compteurImpulsions = 0;
     interrupts();
 
-    // Résolution : 2 impulsions/révolution, fenêtre d'intégration de 1 Hz
-    rpmCourant = impulsionsCopiees * 30;
+    // Résolution : 2 impulsions/révolution, normalisé sur la durée réelle de
+    // la fenêtre. Elle dépasse 1000 ms quand la boucle a été retenue par un
+    // appel réseau bloquant ; un calcul "comme si c'était 1 s" gonflerait le
+    // tick d'autant. rpm = (impulsions / 2) * (60000 / durée) :
+    unsigned long dureeFenetre = tempsActuel - tempsPrecedent;
+    rpmCourant = (unsigned int)((impulsionsCopiees * 30000UL) / dureeFenetre);
 
     // Réarmement du registre d'état temporel
     tempsPrecedent = tempsActuel;
