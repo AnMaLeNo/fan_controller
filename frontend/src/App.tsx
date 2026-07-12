@@ -58,12 +58,14 @@ type Measured = {
 };
 
 // Événement structuré reçu de l'ESP (relayé tel quel par l'API via SSE).
+// `status` est produit par l'API depuis le topic de présence (naissance/LWT).
 type EspEvent = {
-  event: 'speed_set' | 'telemetry' | 'error' | 'raw';
+  event: 'speed_set' | 'telemetry' | 'error' | 'raw' | 'status';
   percent?: number;
   rpm?: number;
   reason?: string;
   message?: string;
+  online?: boolean;
   timestamp: string;
 };
 
@@ -133,6 +135,9 @@ export default function App() {
   const [logs, setLogs] = useState<CommandLog[]>([]);
   const [deviceEvents, setDeviceEvents] = useState<DeviceEvent[]>([]);
   const [streamConnected, setStreamConnected] = useState(false);
+  // Présence du contrôleur (LWT MQTT relayé par l'API) ; null tant qu'aucun
+  // état retenu n'est arrivé (ESP jamais vu par le broker).
+  const [deviceOnline, setDeviceOnline] = useState<boolean | null>(null);
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [target, setTarget] = useState(0);
   const [measured, setMeasured] = useState<Measured | null>(null);
@@ -192,6 +197,10 @@ export default function App() {
     source.onmessage = (event) => {
       try {
         const data = JSON.parse(event.data) as EspEvent;
+        if (data.event === 'status') {
+          setDeviceOnline(data.online === true);
+          return;
+        }
         if (data.event === 'telemetry') {
           setMeasured({
             percent: typeof data.percent === 'number' ? data.percent : null,
@@ -282,6 +291,13 @@ export default function App() {
 
   const isBusy = requestState === 'pending';
 
+  const controllerStatusLabel =
+    deviceOnline === null
+      ? 'État du contrôleur inconnu'
+      : deviceOnline
+        ? 'Contrôleur en ligne'
+        : 'Contrôleur hors ligne';
+
   const status = useMemo(() => {
     if (requestState === 'pending' && pendingSpeed !== null) {
       return {
@@ -332,6 +348,15 @@ export default function App() {
           </div>
         </div>
         <div className="topbar-actions">
+          <span
+            className={`link-status ${deviceOnline === null ? '' : deviceOnline ? 'online' : 'offline'}`}
+            role="status"
+            aria-label={controllerStatusLabel}
+            title={controllerStatusLabel}
+          >
+            <span className="link-dot" aria-hidden="true" />
+            <span className="link-label">Contrôleur</span>
+          </span>
           <span
             className={`link-status ${streamConnected ? 'online' : 'offline'}`}
             role="status"
