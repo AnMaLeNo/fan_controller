@@ -23,13 +23,17 @@ const uint8_t PIN_TACHYMETRE = 4;
 WiFiClient wifiNetworkClient;
 PubSubClient mqttClient(wifiNetworkClient);
 
-// Registre volatile pour l'ISR
-volatile unsigned int compteurImpulsions = 0;
-volatile unsigned long dernierTempsImpulsion = 0; // Allocation mémoire requise pour le filtre temporel
+// Registres volatiles pour l'ISR : période entre les deux dernières impulsions
+// valides (µs) et horodatage de la dernière, qui sert aussi à détecter l'arrêt.
+volatile unsigned long periodeImpulsion = 0;
+volatile unsigned long dernierTempsImpulsion = 0;
 
-// Fenêtre d'intégration du tachymètre et état publié dans la télémétrie
+// Cadence de publication de la télémétrie et état publié
 unsigned long tempsPrecedent = 0;
-const uint32_t FENETRE_INTEGRATION = 1000;
+const uint32_t INTERVALLE_TELEMETRIE = 1000;
+// Sans impulsion depuis ce délai, le ventilateur est considéré à l'arrêt :
+// 1,5 s équivaut à moins de 20 RPM, sous le régime minimal d'un ventilateur.
+const uint32_t TIMEOUT_ARRET_US = 1500000;
 int vitesseCourante = 0; // Consigne appliquée (0-100)
 unsigned int rpmCourant = 0;
 
@@ -63,10 +67,12 @@ void processNetworkFSM();
 // 3. Filtrage temporel actif en mémoire IRAM
 IRAM_ATTR void compterImpulsion() {
     unsigned long tempsActuel = micros();
+    unsigned long delta = tempsActuel - dernierTempsImpulsion;
 
-    // Filtre passe-bas logiciel : Temps mort de 8000 us
-    if (tempsActuel - dernierTempsImpulsion > 8000) {
-        compteurImpulsions++;
+    // Filtre passe-bas logiciel : Temps mort de 8000 us. Plafonne la mesure
+    // à 3750 RPM, hors de portée d'un ventilateur standard.
+    if (delta > 8000) {
+        periodeImpulsion = delta;
         dernierTempsImpulsion = tempsActuel;
     }
 }
@@ -128,27 +134,28 @@ void callback(char* topic, byte* payload, unsigned int length) {
     }
 }
 
-// Intègre les impulsions du tachymètre sur la fenêtre de 1 s puis publie la
-// télémétrie (consigne + RPM) sur le topic d'état.
+// Mesure par période : le RPM est déduit du temps écoulé entre les deux
+// dernières impulsions (2 impulsions/révolution), puis publié à cadence fixe
+// sur le topic d'état. La résolution est quasi continue, contre des paliers
+// de 30 RPM avec l'ancien comptage d'impulsions sur fenêtre d'une seconde.
 void handleTachymetre() {
     unsigned long tempsActuel = millis();
-    if (tempsActuel - tempsPrecedent < FENETRE_INTEGRATION) return;
+    if (tempsActuel - tempsPrecedent < INTERVALLE_TELEMETRIE) return;
+    tempsPrecedent = tempsActuel;
 
-    // Transfert atomique du registre dans une section critique
+    // Transfert atomique des registres partagés avec l'ISR
     noInterrupts();
-    unsigned int impulsionsCopiees = compteurImpulsions;
-    compteurImpulsions = 0;
+    unsigned long periodeCopiee = periodeImpulsion;
+    unsigned long derniereImpulsionCopiee = dernierTempsImpulsion;
     interrupts();
 
-    // Résolution : 2 impulsions/révolution, normalisé sur la durée réelle de
-    // la fenêtre. Elle dépasse 1000 ms quand la boucle a été retenue par un
-    // appel réseau bloquant ; un calcul "comme si c'était 1 s" gonflerait le
-    // tick d'autant. rpm = (impulsions / 2) * (60000 / durée) :
-    unsigned long dureeFenetre = tempsActuel - tempsPrecedent;
-    rpmCourant = (unsigned int)((impulsionsCopiees * 30000UL) / dureeFenetre);
-
-    // Réarmement du registre d'état temporel
-    tempsPrecedent = tempsActuel;
+    // rpm = 60e6 / (2 * période en µs). Sans impulsion récente, la dernière
+    // période mesurée est obsolète : on publie 0 plutôt qu'un régime figé.
+    if (periodeCopiee == 0 || micros() - derniereImpulsionCopiee > TIMEOUT_ARRET_US) {
+        rpmCourant = 0;
+    } else {
+        rpmCourant = (unsigned int)(30000000UL / periodeCopiee);
+    }
 
     if (mqttClient.connected()) {
         snprintf(buffer, sizeof(buffer),
