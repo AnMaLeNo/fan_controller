@@ -1,23 +1,27 @@
-import { Fan, LoaderCircle, Moon, Sun } from 'lucide-react';
+import {
+  AppShell,
+  Dial,
+  EventLog,
+  Hero,
+  LoadingSpinner,
+  MetaFooter,
+  Panel,
+  PanelGrid,
+  PresetGroup,
+  Slider,
+  StatusPill,
+  StatusReadout,
+  ThemeToggle,
+  TopBar,
+  postCommand,
+  timeFormatter,
+  useCommand,
+  useDeviceStream,
+  useTheme
+} from 'aruids';
+import type { EventLogEntry, StatusTone } from 'aruids';
+import { Fan } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
-
-type RequestState = 'idle' | 'pending' | 'success' | 'error';
-type Theme = 'dark' | 'light';
-
-const THEME_STORAGE_KEY = 'fan-controller-theme';
-const themeColors: Record<Theme, string> = {
-  dark: '#0a0a0c',
-  light: '#f7f7f8'
-};
-
-// Le script inline d'index.html applique le thème avant le premier rendu
-// (anti-flash) ; on relit l'attribut pour démarrer React synchronisé.
-function getInitialTheme(): Theme {
-  const applied = document.documentElement.dataset.theme;
-  if (applied === 'light' || applied === 'dark') return applied;
-  return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-}
 
 type ApiSuccess = {
   status: string;
@@ -34,22 +38,6 @@ type FanState = {
   timestamp: string | null;
 };
 
-type CommandLog = {
-  id: string;
-  speed: number;
-  status: Exclude<RequestState, 'idle' | 'pending'>;
-  message: string;
-  timestamp: Date;
-};
-
-type DeviceEvent = {
-  id: string;
-  kind: 'speed_set' | 'error' | 'raw';
-  label: string;
-  isError: boolean;
-  timestamp: Date;
-};
-
 // Mesure temps réel remontée par l'ESP (consigne appliquée + RPM du tachymètre).
 type Measured = {
   percent: number | null;
@@ -58,7 +46,6 @@ type Measured = {
 };
 
 // Événement structuré reçu de l'ESP (relayé tel quel par l'API via SSE).
-// `status` est produit par l'API depuis le topic de présence (naissance/LWT).
 type EspEvent = {
   event: 'speed_set' | 'telemetry' | 'error' | 'raw' | 'status';
   percent?: number;
@@ -74,9 +61,12 @@ const errorReasons: Record<string, string> = {
   payload_too_large: 'Message trop volumineux'
 };
 
-// Transforme l'événement ESP en libellé lisible pour l'UI.
-function describeEspEvent(data: EspEvent): { label: string; isError: boolean } {
+// Transforme l'événement ESP en libellé lisible pour le journal ; la
+// télémétrie est consommée à part (jauge RPM) et ne produit pas d'entrée.
+function describeEspEvent(data: EspEvent): { label: string; isError: boolean } | null {
   switch (data.event) {
+    case 'telemetry':
+      return null;
     case 'speed_set':
       return {
         label:
@@ -92,53 +82,22 @@ function describeEspEvent(data: EspEvent): { label: string; isError: boolean } {
   }
 }
 
-const timeFormatter = new Intl.DateTimeFormat('fr-FR', {
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit'
-});
-
 const rpmFormatter = new Intl.NumberFormat('fr-FR');
 
-const SPEED_PRESETS = [0, 25, 50, 75, 100];
+const SPEED_PRESETS = [
+  { value: 0, label: 'Arrêt' },
+  { value: 25, label: '25 %' },
+  { value: 50, label: '50 %' },
+  { value: 75, label: '75 %' },
+  { value: 100, label: 'Max' }
+];
 
 // Délai avant l'envoi de la consigne pendant un glissement du curseur :
 // évite de mitrailler l'API à chaque pixel parcouru.
 const SLIDER_DEBOUNCE_MS = 350;
 
-async function sendFanSpeed(speed: number): Promise<ApiSuccess> {
-  const response = await fetch('/api/fan', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({ speed })
-  });
-
-  const payload = await response.json().catch(() => null);
-
-  if (!response.ok) {
-    const errorMessage =
-      payload && typeof payload.error === 'string'
-        ? payload.error
-        : `Erreur HTTP ${response.status}`;
-    throw new Error(errorMessage);
-  }
-
-  return payload as ApiSuccess;
-}
-
 export default function App() {
-  const [requestState, setRequestState] = useState<RequestState>('idle');
-  const [pendingSpeed, setPendingSpeed] = useState<number | null>(null);
-  const [lastResult, setLastResult] = useState<CommandLog | null>(null);
-  const [logs, setLogs] = useState<CommandLog[]>([]);
-  const [deviceEvents, setDeviceEvents] = useState<DeviceEvent[]>([]);
-  const [streamConnected, setStreamConnected] = useState(false);
-  // Présence du contrôleur (LWT MQTT relayé par l'API) ; null tant qu'aucun
-  // état retenu n'est arrivé (ESP jamais vu par le broker).
-  const [deviceOnline, setDeviceOnline] = useState<boolean | null>(null);
-  const [theme, setTheme] = useState<Theme>(getInitialTheme);
+  const { theme, toggleTheme } = useTheme('fan-controller-theme');
   const [target, setTarget] = useState(0);
   const [measured, setMeasured] = useState<Measured | null>(null);
 
@@ -148,17 +107,24 @@ export default function App() {
   const lastSentRef = useRef<number | null>(null);
   const interactedRef = useRef(false);
 
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    document
-      .querySelector('meta[name="theme-color"]')
-      ?.setAttribute('content', themeColors[theme]);
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // stockage indisponible (navigation privée) : le choix vaut pour la session
+  const command = useCommand((speed: number) =>
+    postCommand<ApiSuccess>('/api/fan', { speed })
+  );
+
+  // Flux SSE : retours réels de l'ESP relayés par l'API (topic bureau/fan/log).
+  // La télémétrie alimente la jauge RPM ; les autres événements, le journal.
+  const stream = useDeviceStream<EspEvent>({
+    url: '/api/events',
+    describeEvent: describeEspEvent,
+    onEvent: (data) => {
+      if (data.event !== 'telemetry') return;
+      setMeasured({
+        percent: typeof data.percent === 'number' ? data.percent : null,
+        rpm: typeof data.rpm === 'number' ? data.rpm : null,
+        timestamp: data.timestamp ? new Date(data.timestamp) : new Date()
+      });
     }
-  }, [theme]);
+  });
 
   // État initial : dernière télémétrie connue de l'API, pour afficher les RPM
   // et positionner le curseur sur la consigne courante dès le chargement.
@@ -187,88 +153,9 @@ export default function App() {
     };
   }, []);
 
-  // Flux SSE : retours réels de l'ESP relayés par l'API (topic bureau/fan/log).
-  // La télémétrie alimente la jauge RPM ; les autres événements, le journal.
-  useEffect(() => {
-    const source = new EventSource('/api/events');
-
-    source.onopen = () => setStreamConnected(true);
-
-    source.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data) as EspEvent;
-        if (data.event === 'status') {
-          setDeviceOnline(data.online === true);
-          return;
-        }
-        if (data.event === 'telemetry') {
-          setMeasured({
-            percent: typeof data.percent === 'number' ? data.percent : null,
-            rpm: typeof data.rpm === 'number' ? data.rpm : null,
-            timestamp: data.timestamp ? new Date(data.timestamp) : new Date()
-          });
-          return;
-        }
-        const { label, isError } = describeEspEvent(data);
-        // Calculé hors de la closure : le rétrécissement de type du `return`
-        // ci-dessus ne survit pas à l'intérieur du callback de setState.
-        const kind: DeviceEvent['kind'] =
-          data.event === 'speed_set' ? 'speed_set' : data.event === 'error' ? 'error' : 'raw';
-        setDeviceEvents((current) =>
-          [
-            {
-              id: crypto.randomUUID(),
-              kind,
-              label,
-              isError,
-              timestamp: data.timestamp ? new Date(data.timestamp) : new Date()
-            },
-            ...current
-          ].slice(0, 12)
-        );
-      } catch {
-        // payload non-JSON ignoré
-      }
-    };
-
-    source.onerror = () => setStreamConnected(false);
-
-    return () => source.close();
-  }, []);
-
-  const runCommand = async (speed: number) => {
+  const sendSpeed = (speed: number) => {
     lastSentRef.current = speed;
-    setRequestState('pending');
-    setPendingSpeed(speed);
-
-    try {
-      const result = await sendFanSpeed(speed);
-      const entry: CommandLog = {
-        id: crypto.randomUUID(),
-        speed,
-        status: 'success',
-        message: result.message,
-        timestamp: new Date(result.timestamp)
-      };
-
-      setLastResult(entry);
-      setLogs((currentLogs) => [entry, ...currentLogs].slice(0, 8));
-      setRequestState('success');
-    } catch (error) {
-      const entry: CommandLog = {
-        id: crypto.randomUUID(),
-        speed,
-        status: 'error',
-        message: error instanceof Error ? error.message : 'Commande non transmise',
-        timestamp: new Date()
-      };
-
-      setLastResult(entry);
-      setLogs((currentLogs) => [entry, ...currentLogs].slice(0, 8));
-      setRequestState('error');
-    } finally {
-      setPendingSpeed(null);
-    }
+    void command.run(speed);
   };
 
   // Envoi debouncé de la consigne pendant la manipulation du curseur.
@@ -276,48 +163,49 @@ export default function App() {
     if (!interactedRef.current) return;
     if (target === lastSentRef.current) return;
     const timer = window.setTimeout(() => {
-      void runCommand(target);
+      sendSpeed(target);
     }, SLIDER_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target]);
 
-  // Preset : consigne envoyée immédiatement (runCommand fixe lastSentRef, donc
+  // Preset : consigne envoyée immédiatement (sendSpeed fixe lastSentRef, donc
   // le debounce déclenché par setTarget ne double pas l'envoi).
   const applyPreset = (speed: number) => {
     interactedRef.current = true;
     setTarget(speed);
-    void runCommand(speed);
+    sendSpeed(speed);
   };
 
-  const isBusy = requestState === 'pending';
+  const isBusy = command.isBusy;
 
   const controllerStatusLabel =
-    deviceOnline === null
+    stream.isDeviceOnline === null
       ? 'État du contrôleur inconnu'
-      : deviceOnline
+      : stream.isDeviceOnline
         ? 'Contrôleur en ligne'
         : 'Contrôleur hors ligne';
 
-  const status = useMemo(() => {
-    if (requestState === 'pending' && pendingSpeed !== null) {
+  const status = useMemo((): { tone: StatusTone; label: string; detail: string } => {
+    if (command.requestState === 'pending' && command.pendingInput !== null) {
       return {
         tone: 'pending',
         label: 'Transmission…',
-        detail: `Consigne ${pendingSpeed} %`
+        detail: `Consigne ${command.pendingInput} %`
       };
     }
-    if (requestState === 'success' && lastResult) {
+    if (command.requestState === 'success' && command.lastResult) {
       return {
         tone: 'success',
         label: 'Consigne envoyée',
-        detail: `${lastResult.speed} % · ${timeFormatter.format(lastResult.timestamp)}`
+        detail: `${command.lastResult.input} % · ${timeFormatter.format(command.lastResult.timestamp)}`
       };
     }
-    if (requestState === 'error' && lastResult) {
+    if (command.requestState === 'error' && command.lastResult) {
       return {
         tone: 'error',
         label: 'Échec de la commande',
-        detail: lastResult.message
+        detail: command.lastResult.message
       };
     }
     return {
@@ -325,66 +213,62 @@ export default function App() {
       label: 'Prêt',
       detail: `Consigne ${target} %`
     };
-  }, [requestState, pendingSpeed, lastResult, target]);
+  }, [command.requestState, command.pendingInput, command.lastResult, target]);
+
+  const commandEntries = useMemo(
+    (): EventLogEntry[] =>
+      command.logs.map((entry) => ({
+        id: entry.id,
+        label: `Consigne ${entry.input} %`,
+        detail: entry.message,
+        tone: entry.status,
+        timestamp: entry.timestamp
+      })),
+    [command.logs]
+  );
+
+  const deviceEntries = useMemo(
+    (): EventLogEntry[] =>
+      stream.events.map((event) => ({
+        id: event.id,
+        label: event.label,
+        tone: event.isError ? 'error' : 'success',
+        timestamp: event.timestamp
+      })),
+    [stream.events]
+  );
 
   const spinPercent = measured?.percent ?? null;
   // Rotation décorative : durée inversement proportionnelle au régime mesuré.
-  const spinStyle =
+  const spinDuration =
     spinPercent !== null && spinPercent > 0
-      ? { animationDuration: `${Math.max(0.35, 2.6 - 0.022 * spinPercent).toFixed(2)}s` }
+      ? `${Math.max(0.35, 2.6 - 0.022 * spinPercent).toFixed(2)}s`
       : undefined;
   const rpmLabel = measured && measured.rpm !== null ? rpmFormatter.format(measured.rpm) : '—';
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <Fan />
-          </span>
-          <div className="brand-text">
-            <h1>Fan Controller</h1>
-            <span>Bureau</span>
-          </div>
-        </div>
-        <div className="topbar-actions">
-          <span
-            className={`link-status ${deviceOnline === null ? '' : deviceOnline ? 'online' : 'offline'}`}
-            role="status"
-            aria-label={controllerStatusLabel}
-            title={controllerStatusLabel}
-          >
-            <span className="link-dot" aria-hidden="true" />
-            <span className="link-label">Contrôleur</span>
-          </span>
-          <span
-            className={`link-status ${streamConnected ? 'online' : 'offline'}`}
-            role="status"
-            aria-label={streamConnected ? 'Flux temps réel connecté' : 'Flux temps réel hors ligne'}
-            title={streamConnected ? 'Flux temps réel connecté' : 'Flux temps réel hors ligne'}
-          >
-            <span className="link-dot" aria-hidden="true" />
-            <span className="link-label">{streamConnected ? 'Temps réel' : 'Hors ligne'}</span>
-          </span>
-          <button
-            type="button"
-            className="theme-button"
-            onClick={() => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))}
-            aria-label={theme === 'dark' ? 'Passer au thème clair' : 'Passer au thème sombre'}
-            title={theme === 'dark' ? 'Thème clair' : 'Thème sombre'}
-          >
-            {theme === 'dark' ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
-          </button>
-        </div>
-      </header>
+    <AppShell>
+      <TopBar icon={<Fan />} title="Fan Controller" subtitle="Bureau">
+        <StatusPill
+          state={stream.isDeviceOnline === null ? 'unknown' : stream.isDeviceOnline ? 'online' : 'offline'}
+          label="Contrôleur"
+          description={controllerStatusLabel}
+        />
+        <StatusPill
+          state={stream.isStreamConnected ? 'online' : 'offline'}
+          label={stream.isStreamConnected ? 'Temps réel' : 'Hors ligne'}
+          description={
+            stream.isStreamConnected ? 'Flux temps réel connecté' : 'Flux temps réel hors ligne'
+          }
+        />
+        <ThemeToggle theme={theme} onToggle={toggleTheme} />
+      </TopBar>
 
       <main className="content">
-        <section className="hero" aria-label="Contrôle de la vitesse du ventilateur">
-          <div className={`fan-visual ${spinStyle ? 'spinning' : ''}`} aria-hidden="true">
-            <span className="fan-blades" style={spinStyle}>
-              <Fan />
-            </span>
-          </div>
+        <Hero label="Contrôle de la vitesse du ventilateur">
+          <Dial spinDuration={spinDuration}>
+            <Fan />
+          </Dial>
 
           <div className="rpm-readout" role="status" aria-live="off">
             <p className="rpm-value">{rpmLabel}</p>
@@ -395,113 +279,60 @@ export default function App() {
           </div>
 
           <div className="speed-control">
-            <div className="speed-head">
-              <span>Vitesse</span>
-              <strong>
-                {isBusy ? <LoaderCircle className="spin head-spinner" aria-hidden="true" /> : null}
-                {target} %
-              </strong>
-            </div>
-            <input
-              type="range"
-              className="speed-slider"
-              min={0}
-              max={100}
-              step={1}
+            <Slider
               value={target}
-              onChange={(event) => {
+              onChange={(value) => {
                 interactedRef.current = true;
-                setTarget(Number(event.target.value));
+                setTarget(value);
               }}
-              style={{ '--fill': `${target}%` } as CSSProperties}
-              aria-label="Vitesse du ventilateur"
-              aria-valuetext={`${target} %`}
+              label="Vitesse"
+              valueLabel={
+                <>
+                  {isBusy ? <LoadingSpinner /> : null}
+                  {target} %
+                </>
+              }
+              description="Vitesse du ventilateur"
+              valueText={`${target} %`}
             />
-            <div className="presets" role="group" aria-label="Vitesses prédéfinies">
-              {SPEED_PRESETS.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  className={`preset ${target === preset ? 'active' : ''}`}
-                  disabled={isBusy}
-                  onClick={() => applyPreset(preset)}
-                >
-                  {preset === 0 ? 'Arrêt' : preset === 100 ? 'Max' : `${preset} %`}
-                </button>
-              ))}
-            </div>
+            <PresetGroup
+              options={SPEED_PRESETS}
+              value={target}
+              onSelect={applyPreset}
+              isDisabled={isBusy}
+              label="Vitesses prédéfinies"
+            />
           </div>
 
-          <div className="status" role="status" aria-live="polite">
-            <p className={`status-label ${status.tone}`}>{status.label}</p>
-            <p className="status-detail">{status.detail}</p>
-          </div>
-        </section>
+          <StatusReadout tone={status.tone} label={status.label} detail={status.detail} />
+        </Hero>
 
-        <div className="panels">
-          <section className="panel" aria-labelledby="logs-title">
-            <header className="panel-heading">
-              <h2 id="logs-title">Journal local</h2>
-              {logs.length > 0 && (
-                <span>
-                  {logs.length} entrée{logs.length > 1 ? 's' : ''}
-                </span>
-              )}
-            </header>
-            {logs.length === 0 ? (
-              <p className="empty">Aucune consigne envoyée</p>
-            ) : (
-              <ol className="rows">
-                {logs.map((entry) => (
-                  <li key={entry.id}>
-                    <span className={`row-dot ${entry.status}`} aria-hidden="true" />
-                    <div className="row-body">
-                      <div className="row-line">
-                        <strong>Consigne {entry.speed} %</strong>
-                        <time>{timeFormatter.format(entry.timestamp)}</time>
-                      </div>
-                      <small title={entry.message}>{entry.message}</small>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </section>
+        <PanelGrid>
+          <Panel
+            title="Journal local"
+            headerExtra={
+              command.logs.length > 0
+                ? `${command.logs.length} entrée${command.logs.length > 1 ? 's' : ''}`
+                : undefined
+            }
+          >
+            <EventLog entries={commandEntries} emptyLabel="Aucune consigne envoyée" />
+          </Panel>
 
-          <section className="panel" aria-labelledby="device-title">
-            <header className="panel-heading">
-              <h2 id="device-title">Retours du contrôleur</h2>
-              {deviceEvents.length > 0 && (
-                <span>
-                  {deviceEvents.length} événement{deviceEvents.length > 1 ? 's' : ''}
-                </span>
-              )}
-            </header>
-            {deviceEvents.length === 0 ? (
-              <p className="empty">En attente du contrôleur</p>
-            ) : (
-              <ol className="rows">
-                {deviceEvents.map((event) => (
-                  <li key={event.id}>
-                    <span className={`row-dot ${event.isError ? 'error' : 'success'}`} aria-hidden="true" />
-                    <div className="row-body">
-                      <div className="row-line">
-                        <strong>{event.label}</strong>
-                        <time>{timeFormatter.format(event.timestamp)}</time>
-                      </div>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </section>
-        </div>
+          <Panel
+            title="Retours du contrôleur"
+            headerExtra={
+              stream.events.length > 0
+                ? `${stream.events.length} événement${stream.events.length > 1 ? 's' : ''}`
+                : undefined
+            }
+          >
+            <EventLog entries={deviceEntries} emptyLabel="En attente du contrôleur" />
+          </Panel>
+        </PanelGrid>
       </main>
 
-      <footer className="meta">
-        <span>MQTT</span>
-        <code>bureau/fan/speed/set</code>
-      </footer>
-    </div>
+      <MetaFooter label="MQTT" code="bureau/fan/speed/set" />
+    </AppShell>
   );
 }
