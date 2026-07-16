@@ -16,9 +16,15 @@ const char* topic_state   = "bureau/fan/log";
 // tout abonné connaisse l'état courant dès sa souscription.
 const char* topic_status  = "bureau/fan/status";
 
-// Définition des constantes d'assignation matérielle
-const uint8_t PIN_PWM_VENTILATEUR = 5;
-const uint8_t PIN_TACHYMETRE = 4;
+// Assignation matérielle par défaut (ESP-12E : PWM=GPIO5, tachy=GPIO4).
+// L'env esp01s la surcharge par build_flags : PWM=GPIO2, tachy=GPIO3 (RX),
+// seules broches librement utilisables de l'ESP-01S sans gêner le boot.
+#ifndef PIN_PWM_VENTILATEUR
+#define PIN_PWM_VENTILATEUR 5
+#endif
+#ifndef PIN_TACHYMETRE
+#define PIN_TACHYMETRE 4
+#endif
 
 WiFiClient wifiNetworkClient;
 PubSubClient mqttClient(wifiNetworkClient);
@@ -258,7 +264,15 @@ void setup() {
     analogWriteRange(1023);
 
     initialiserVentilateur();
+#ifdef TACHYMETRE_PULLUP_INTERNE
+    // Tachymètre à collecteur ouvert sans pull-up externe sur la carte :
+    // le pull-up interne suffit (~30-50k, fronts lents mais filtrés par l'ISR).
+    // Après Serial.begin, ce pinMode rend GPIO3 (RX) au GPIO : les logs série
+    // restent émis sur TX, seule l'entrée série est sacrifiée.
+    pinMode(PIN_TACHYMETRE, INPUT_PULLUP);
+#else
     pinMode(PIN_TACHYMETRE, INPUT);
+#endif
     attachInterrupt(digitalPinToInterrupt(PIN_TACHYMETRE), compterImpulsion, FALLING);
 
     // État nominal au démarrage : ventilateur à l'arrêt tant qu'aucune consigne

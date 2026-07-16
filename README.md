@@ -20,7 +20,11 @@ L'interface web fixe une consigne de vitesse (0-100 %) via un curseur ou des pre
 1. **Frontend Web (React / TypeScript / Vite) :** Curseur de vitesse, presets, RPM en temps réel. Servi par Nginx en production et relié à l'API via un proxy `/api`.
 2. **Backend API (Node.js / Fastify) :** `POST /api/fan` valide la consigne (`0-100`) et la publie sur le topic MQTT ; `GET /api/events` relaie les retours de l'ESP en SSE ; `GET /api/fan` expose le dernier état connu.
 3. **Broker MQTT (Eclipse Mosquitto) :** Infrastructure **partagée** entre tous les projets IoT du Raspberry (un seul broker par machine). Il vit dans le dépôt `~/mosquitto` ; ce projet s'y connecte en simple client via `host.docker.internal:1883` (surchargeable par `.env` : `MQTT_HOST`, `MQTT_PORT`).
-4. **Firmware ESP8266 (C++ / Arduino) :** Pilote le ventilateur en PWM 25 kHz (GPIO5) et compte les impulsions du tachymètre (GPIO4) sur une fenêtre de 1 s. À la réception d'une consigne, il l'applique et publie un acquittement.
+4. **Firmware ESP8266 (C++ / Arduino) :** Pilote le ventilateur en PWM 25 kHz et mesure le RPM par période entre impulsions du tachymètre. À la réception d'une consigne, il l'applique et publie un acquittement. Deux environnements PlatformIO : `esp12e` (carte de dev, PWM=GPIO5, tachy=GPIO4) et `esp01s` (carte porteuse, PWM=GPIO2, tachy=GPIO3/RX).
+
+## Électronique (carte porteuse)
+
+Le dossier [`hardware/`](hardware/) contient un projet KiCad complet : une carte de 80 × 30 mm alimentée en USB-C Power Delivery (12 V) qui relie un module trigger PD, un buck 3,3 V et un ESP-01S sur support, avec 4 pastilles Ø3 mm pour le ventilateur 4 fils. Gerbers prêts à envoyer en fabrication et guide d'assemblage : voir [hardware/README.md](hardware/README.md).
 
 ## Topics MQTT
 
@@ -35,7 +39,7 @@ L'interface web fixe une consigne de vitesse (0-100 %) via un curseur ou des pre
 ### 1. Configuration du Hardware (ESP8266)
 Le code source se trouve dans le dossier `esp8266/`. Le projet est configuré avec **PlatformIO**.
 - Copiez `config.ini.exemple` vers `config.ini` et ajoutez vos identifiants WiFi ainsi que l'IP de votre serveur MQTT (celle du Raspberry).
-- Compilez et téléversez le code C++ sur votre ESP8266.
+- Compilez et téléversez le code C++ sur votre ESP8266 : `pio run -e esp12e -t upload` (carte de dev) ou `pio run -e esp01s -t upload` (ESP-01S de la carte porteuse, à flasher sur un programmeur USB dédié).
 
 ### 2. Prérequis : le broker MQTT partagé
 Le broker Mosquitto est une infrastructure commune au Raspberry, gérée dans le dépôt `~/mosquitto`. Démarrez-le d'abord s'il ne tourne pas déjà :
