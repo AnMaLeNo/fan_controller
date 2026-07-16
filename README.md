@@ -24,7 +24,7 @@ L'interface web fixe une consigne de vitesse (0-100 %) via un curseur ou des pre
 
 ## Électronique (carte porteuse)
 
-Le dossier [`hardware/`](hardware/) contient un projet KiCad complet : une carte de 80 × 30 mm alimentée en USB-C Power Delivery (12 V) qui relie un module trigger PD, un buck 3,3 V et un ESP-01S sur support, avec 4 pastilles Ø3 mm pour le ventilateur 4 fils. Gerbers prêts à envoyer en fabrication et guide d'assemblage : voir [hardware/README.md](hardware/README.md).
+Le dossier [`hardware/`](hardware/) contient un projet KiCad complet : une carte de 95 × 20 mm alimentée en USB-C Power Delivery (12 V) qui relie un module trigger PD, un buck 3,3 V, un ESP-01S sur support et une embase 4 broches au standard Intel sur laquelle le ventilateur PWM se clipse directement. Gerbers prêts à envoyer en fabrication et guide d'assemblage : voir [hardware/README.md](hardware/README.md).
 
 ## Topics MQTT
 
