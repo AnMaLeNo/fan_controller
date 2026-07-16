@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Génère le PCB KiCad du contrôleur de ventilateur (carte porteuse).
 
-Carte 95 × 20 mm (largeur limitée à 20 mm) accueillant, de gauche à droite :
+Carte 98,5 × 20 mm (largeur limitée à 20 mm) accueillant, de gauche à droite :
   - U1 : trigger USB-C PD (30 × 20 mm, pleine largeur, réglé sur 12 V)
   - U2 : buck DC-DC 5-30 V -> 3,3 V (17,7 × 12,5 mm, Mini-560)
-  - J1 : embase ventilateur PC 4 broches (Molex 47053, empreinte officielle
-         KiCad) — broche 1 GND, 2 +12 V, 3 tachymètre, 4 PWM (spéc. Intel)
-  - U3 : support 2x4 pour ESP-01S monté À PLAT, antenne vers l'extrémité
-         droite de la carte (aucun débord) au-dessus d'une zone sans cuivre
+  - U3 : support 2x4 pour ESP-01S monté À PLAT, antenne vers la droite
+         (aucun débord) au-dessus d'une zone interdite de cuivre
+  - J1 : embase ventilateur PC 4 broches À L'EXTRÉMITÉ droite de la carte,
+         à l'opposé de l'USB-C (Molex 47053, empreinte officielle KiCad) —
+         broche 1 GND, 2 +12 V, 3 tachymètre, 4 PWM (spéc. Intel) ; les
+         signaux contournent la zone antenne par les bandes nord et sud
 
 Toutes les cotes viennent des relevés du propriétaire (croquis) et de la
 fiche ESP-01S. Exécuter avec le python système (module pcbnew de KiCad 6) :
@@ -26,11 +28,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # ---------------------------------------------------------------------------
 # Géométrie (mm, origine = coin haut-gauche de la carte, y vers le bas)
 # ---------------------------------------------------------------------------
-BOARD_W, BOARD_H = 95.0, 20.0
+BOARD_W, BOARD_H = 98.5, 20.0
 OX, OY = 30.0, 30.0  # décalage sur la feuille KiCad
 
-# Zone sans cuivre sous l'antenne PCB de l'ESP-01S (x >= COPPER_END)
-COPPER_END = 78.5
+# Zone interdite de cuivre (les deux faces) sous l'antenne PCB de l'ESP-01S
+ANT_KEEPOUT = (78.5, 2.6, 89.0, 17.0)
 
 # Support ESP-01S : module à plat, antenne vers +x (droite).
 # Vu de dessus : colonne ouest (x0) = TX, CH_PD, RST, VCC (nord -> sud) ;
@@ -38,9 +40,10 @@ COPPER_END = 78.5
 ESP_X0 = 65.0
 ESP_ROWS = [6.19, 8.73, 11.27, 13.81]   # pas 2,54 mm, centré sur y=10
 
-# Embase ventilateur : broches alignées en travers (le long de y), broche 1
-# au nord, mur de détrompage côté ouest (levier du clip au-dessus du buck).
-FAN_X, FAN_Y1 = 57.0, 6.19  # position de la broche 1
+# Embase ventilateur : tout au bout de la carte, broches alignées le long
+# de y, broche 1 au sud, mur de détrompage côté est (le levier du clip
+# donne sur l'extrémité de la carte, rien ne le gêne).
+FAN_X, FAN_Y1 = 94.2, 13.81  # position de la broche 1
 
 # (référence, nom_empreinte, [(pad, x, y, net, Øpastille, Øperçage)])
 FOOTPRINTS = [
@@ -71,23 +74,24 @@ FAN_LIB = "/usr/share/kicad/footprints/Connector.pretty"
 FAN_FP = "FanPinHeader_1x04_P2.54mm_Vertical"
 FAN_NETS = {"1": "GND", "2": "VBUS", "3": "FAN_TACH", "4": "FAN_PWM"}
 
-MOUNT_HOLES = [(91.5, 10.0)]  # NPTH Ø3,2 (vis M3), dans la zone sans cuivre
+MOUNT_HOLES = [(57.0, 10.0)]  # NPTH Ø3,2 (vis M3), entre le buck et l'ESP
 
 # (net, largeur, couche, [points de la polyligne])
+# Les liaisons vers J1 contournent la zone antenne : +12 V et tachymètre
+# par la bande sud, PWM par la bande nord. Aucun croisement : tout en F.Cu.
 TRACKS = [
     ("GND",      1.0, "F", [(28.0, 7.5), (35.5, 5.75)]),
     ("VBUS",     1.0, "F", [(28.0, 12.5), (35.5, 14.25)]),
-    ("VBUS",     1.0, "F", [(35.5, 14.25), (35.5, 17.5), (54.0, 17.5),
-                            (54.0, 8.73), (57.0, 8.73)]),
+    ("VBUS",     0.8, "F", [(35.5, 14.25), (35.5, 18.6), (97.5, 18.6),
+                            (97.5, 11.27), (94.2, 11.27)]),
     ("+3V3",     0.8, "F", [(50.2, 14.25), (52.4, 14.25), (52.4, 2.5),
                             (62.0, 2.5), (62.0, 13.81), (65.0, 13.81)]),
     ("+3V3",     0.5, "F", [(62.0, 8.73), (65.0, 8.73)]),
-    ("FAN_TACH", 0.5, "F", [(57.0, 11.27), (58.5, 13.0), (58.5, 17.0),
-                            (70.8, 17.0), (70.8, 13.81), (67.54, 13.81)]),
-    # Le PWM croise le tachymètre et la rangée CH_PD : il contourne par le
-    # nord, côté plan de masse, et rejoint GPIO2 par l'est.
-    ("FAN_PWM",  0.5, "B", [(57.0, 13.81), (60.5, 12.8), (60.5, 4.2),
-                            (70.5, 4.2), (70.5, 8.73), (67.54, 8.73)]),
+    ("FAN_TACH", 0.5, "F", [(67.54, 13.81), (70.8, 13.81), (70.8, 17.6),
+                            (89.3, 17.6), (89.3, 7.5), (93.0, 7.5),
+                            (94.2, 8.73)]),
+    ("FAN_PWM",  0.5, "F", [(67.54, 8.73), (70.3, 8.73), (70.3, 1.4),
+                            (94.2, 1.4), (94.2, 6.19)]),
 ]
 
 # Rectangles de sérigraphie : (x1, y1, x2, y2, épaisseur)
@@ -112,22 +116,22 @@ SILK_TEXTS = [
     ("OUT+", 48.0, 14.25, 0.8, 0, "R"),
     # Embase ventilateur : connecteur détrompé, on ne marque que les broches
     # 1 et 4 (brochage Intel : 1=GND, 2=+12V, 3=TACH, 4=PWM)
-    ("1", 61.0, 6.19, 0.7, 0, "L"),
-    ("4", 61.0, 13.81, 0.7, 0, "L"),
+    ("1", 90.2, 13.81, 0.7, 0, "C"),
+    ("4", 90.2, 6.19, 0.7, 0, "C"),
     # Support ESP : "colonne ouest / colonne est" pour chaque rangée
     ("TX/GND", 69.7, 6.19, 0.7, 0, "L"),
     ("EN/IO2", 69.7, 8.73, 0.7, 0, "L"),
     ("RST/IO0", 69.7, 11.27, 0.7, 0, "L"),
     ("VCC/RX", 69.7, 13.81, 0.7, 0, "L"),
-    ("ANT", 84.5, 10.0, 1.0, 0, "C"),
+    ("ANT", 84.0, 10.0, 1.0, 0, "C"),
     ("ESP-01S", 66.2, 18.7, 0.9, 0, "L"),
-    ("M3", 91.5, 14.6, 0.7, 0, "C"),
-    ("FAN CONTROLLER v1.1", 42.8, 18.8, 1.0, 0, "C"),
+    ("M3", 57.0, 13.4, 0.7, 0, "C"),
+    ("FAN CONTROLLER v1.2", 42.8, 18.8, 1.0, 0, "C"),
 ]
 
 REF_POS = {  # position des références (x, y, rotation)
     "U1": (1.8, 2.5, 0), "U2": (35.8, 2.2, 0),
-    "U3": (64.2, 18.7, 0), "J1": (56.5, 18.7, 0),
+    "U3": (64.2, 18.7, 0), "J1": (94.2, 17.3, 0),
 }
 
 NETS = ["GND", "VBUS", "+3V3", "FAN_PWM", "FAN_TACH"]
@@ -148,7 +152,7 @@ def build_board():
     tb = board.GetTitleBlock()
     tb.SetTitle("Fan Controller - carte porteuse ESP-01S / USB-C PD")
     tb.SetDate("2026-07-16")
-    tb.SetRevision("v1.1")
+    tb.SetRevision("v1.2")
 
     bds = board.GetDesignSettings()
     bds.m_CopperEdgeClearance = mm(0.3)
@@ -215,11 +219,12 @@ def build_board():
     fan.SetValue("Embase ventilateur 4 broches")
     fan.Value().SetVisible(False)
     fan.SetPosition(P(FAN_X, FAN_Y1))  # l'origine de l'empreinte est la broche 1
-    # Broche 1 au nord, rangée vers le sud, mur de détrompage à l'ouest.
+    # Broche 1 au sud, rangée vers le nord, mur de détrompage à l'est :
+    # le levier du clip du ventilateur donne sur l'extrémité de la carte.
     fan.SetOrientationDegrees(90)
     p1 = fan.FindPadByNumber("1")
     p4 = fan.FindPadByNumber("4")
-    if p4.GetPosition().y < p1.GetPosition().y:
+    if p4.GetPosition().y > p1.GetPosition().y:
         fan.SetOrientationDegrees(270)
     for pad in fan.Pads():
         name = str(pad.GetName())
@@ -264,14 +269,31 @@ def build_board():
             t.SetNetCode(nets[net].GetNetCode())
             board.Add(t)
 
-    # --- Plan de masse (B.Cu), interrompu sous l'antenne de l'ESP-01S ---
+    # --- Zone interdite de cuivre sous l'antenne (les deux faces) ---
+    ka = pcbnew.ZONE(board)
+    ka.SetIsRuleArea(True)
+    ka.SetDoNotAllowCopperPour(True)
+    ka.SetDoNotAllowTracks(False)
+    ka.SetDoNotAllowVias(False)
+    ls = pcbnew.LSET()
+    ls.AddLayer(pcbnew.F_Cu)
+    ls.AddLayer(pcbnew.B_Cu)
+    ka.SetLayerSet(ls)
+    ko = ka.Outline()
+    ko.NewOutline()
+    kx1, ky1, kx2, ky2 = ANT_KEEPOUT
+    for x, y in [(kx1, ky1), (kx2, ky1), (kx2, ky2), (kx1, ky2)]:
+        ko.Append(mm(x + OX), mm(y + OY))
+    board.Add(ka)
+
+    # --- Plan de masse (B.Cu) pleine carte, troué par la zone interdite ---
     zone = pcbnew.ZONE(board)
     zone.SetLayer(pcbnew.B_Cu)
     zone.SetNetCode(nets["GND"].GetNetCode())
     outline = zone.Outline()
     outline.NewOutline()
     m = 0.4
-    for x, y in [(m, m), (COPPER_END, m), (COPPER_END, BOARD_H - m), (m, BOARD_H - m)]:
+    for x, y in [(m, m), (BOARD_W - m, m), (BOARD_W - m, BOARD_H - m), (m, BOARD_H - m)]:
         outline.Append(mm(x + OX), mm(y + OY))
     zone.SetLocalClearance(mm(0.3))
     zone.SetMinThickness(mm(0.25))
@@ -306,16 +328,6 @@ def build_board():
             t.SetTextAngle(rot * 10)
         t.SetHorizJustify(just[hj])
         board.Add(t)
-
-    # Flèche antenne (vers l'extrémité droite, sous le module)
-    for a, b in [((88.5, 10.0), (87.7, 9.4)), ((88.5, 10.0), (87.7, 10.6)),
-                 ((86.7, 10.0), (88.5, 10.0))]:
-        seg = pcbnew.PCB_SHAPE(board)
-        seg.SetStart(P(*a))
-        seg.SetEnd(P(*b))
-        seg.SetLayer(pcbnew.F_SilkS)
-        seg.SetWidth(mm(0.15))
-        board.Add(seg)
 
     # --- Sauvegarde puis rechargement : le ZONE_FILLER de KiCad 6 ne
     # produit un remplissage persistant que sur une carte chargée du disque.
@@ -385,10 +397,10 @@ def build_board():
 # ---------------------------------------------------------------------------
 S = 12  # px / mm
 
-# Broches de l'embase ventilateur pour le rendu (position, étiquette)
-FAN_PADS_RENDER = [(FAN_X, FAN_Y1 + i * 2.54) for i in range(4)]
-FAN_BODY = (53.2, 4.46, 60.2, 15.56)   # x1, y1, x2, y2 (mur côté x1)
-FAN_PEG = (59.16, 11.27)               # ergot de centrage (NPTH 1,1 mm)
+# Broches de l'embase ventilateur pour le rendu (broche 1 en premier)
+FAN_PADS_RENDER = [(FAN_X, FAN_Y1 - i * 2.54) for i in range(4)]
+FAN_BODY = (91.0, 4.46, 98.0, 15.56)   # x1, y1, x2, y2 (mur côté x2)
+FAN_PEG = (92.04, 8.73)                # ergot de centrage (NPTH 1,1 mm)
 
 
 def _sx(x):
@@ -424,7 +436,7 @@ def render_svgs():
                      % (_sx(x1), _sy(y1), (x2 - x1) * S, (y2 - y1) * S))
         parts.append('<line x1="%g" y1="%g" x2="%g" y2="%g" stroke="#9a8fb0" '
                      'stroke-width="4"/>'
-                     % (_sx(x1) + 3, _sy(y1) + 3, _sx(x1) + 3, _sy(y2) - 3))
+                     % (_sx(x2) - 3, _sy(y1) + 3, _sx(x2) - 3, _sy(y2) - 3))
         for i, (x, y) in enumerate(FAN_PADS_RENDER):
             parts.append('<circle cx="%g" cy="%g" r="%g" fill="%s"/>'
                          % (_sx(x), _sy(y), 1.0 * S, gold))
@@ -476,8 +488,8 @@ def render_svgs():
     ghosts = [
         (0, 0, 30, 20, "Module trigger USB-C PD", "above"),
         (34, 3.75, 51.7, 16.25, "Module buck 3V3", "below"),
-        (53.2, 4.46, 60.2, 15.56, "Embase ventilo", "above"),
         (62.6, 2.85, 87.35, 17.15, "ESP-01S à plat (antenne à droite)", "above"),
+        (91.0, 4.46, 98.0, 15.56, "Embase ventilo", "below"),
     ]
     g_parts = []
     for x1, y1, x2, y2, label, side in ghosts:
@@ -490,9 +502,15 @@ def render_svgs():
                        'fill-opacity="0.9" text-anchor="middle" font-weight="bold">%s</text>'
                        % (_sx((x1 + x2) / 2), ly, 1.15 * S, label))
 
+    kx1, ky1, kx2, ky2 = ANT_KEEPOUT
+    ant_shade = ('<rect x="%g" y="%g" width="%g" height="%g" rx="4" fill="#3d2559" '
+                 'stroke="none"/>'
+                 % (_sx(kx1), _sy(ky1), (kx2 - kx1) * S, (ky2 - ky1) * S))
+
     top = [svg_header(BOARD_W, BOARD_H + 4),
            '<rect width="100%" height="100%" fill="#14101c"/>',
            board_rect % "#4a2d6b",
+           ant_shade,
            tracks_svg("#7e57c2", "#584a7a", 0.9),
            pads_svg(),
            texts_svg(),
@@ -501,14 +519,17 @@ def render_svgs():
     with open(os.path.join(docs, "pcb_top.svg"), "w") as f:
         f.write("".join(top))
 
-    # --- Vue cuivre (F.Cu rouge / B.Cu bleu, zone interrompue sous l'antenne) ---
+    # --- Vue cuivre (F.Cu rouge / B.Cu bleu, zone trouée sous l'antenne) ---
     zone_rect = ('<rect x="%g" y="%g" width="%g" height="%g" fill="#3949ab" '
                  'opacity="0.55" rx="4"/>'
-                 % (_sx(0.4), _sy(0.4), (COPPER_END - 0.4) * S, (BOARD_H - 0.8) * S))
+                 % (_sx(0.4), _sy(0.4), (BOARD_W - 0.8) * S, (BOARD_H - 0.8) * S))
+    zone_hole = ('<rect x="%g" y="%g" width="%g" height="%g" rx="4" fill="#1b1b22"/>'
+                 % (_sx(kx1), _sy(ky1), (kx2 - kx1) * S, (ky2 - ky1) * S))
     copper = [svg_header(BOARD_W, BOARD_H + 4),
               '<rect width="100%" height="100%" fill="#101014"/>',
               board_rect % "#1b1b22",
               zone_rect,
+              zone_hole,
               tracks_svg("#e53935", "#42a5f5"),
               pads_svg("#f5d76e"),
               texts_svg("#cfd8dc"),
