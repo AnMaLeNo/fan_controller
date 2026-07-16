@@ -3,11 +3,11 @@
   (tedit 0)
   (fp_text reference "H1" (at 0 0) (layer "F.SilkS") hide
     (effects (font (size 1.27 1.27) (thickness 0.15)))
-    (tstamp 9c6b979f-9992-424b-845e-d1cd4d9c3743)
+    (tstamp a02531b3-201a-4197-9433-9bb0516b87d4)
   )
   (fp_text value "M3" (at 0 0) (layer "F.SilkS") hide
     (effects (font (size 1.27 1.27) (thickness 0.15)))
-    (tstamp 60623b1f-f709-4fc8-85ef-78491003dfa5)
+    (tstamp 810a9607-dd5c-4559-bc15-c2306ab3080e)
   )
-  (pad "" np_thru_hole circle (at 0 0) (size 3.2 3.2) (drill 3.2) (layers F&B.Cu *.Mask) (tstamp 8781953a-2995-4e29-8e49-f17d120e0557))
+  (pad "" np_thru_hole circle (at 0 0) (size 3.2 3.2) (drill 3.2) (layers F&B.Cu *.Mask) (tstamp 2505a5fd-d582-4e32-91fd-606baa3a3311))
 )

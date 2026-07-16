@@ -20,6 +20,7 @@ L'ESP-01S est monté **à plat** sur son support, antenne vers la droite : rien 
 | U3 | ESP-01S + **support femelle 2×4 pas 2,54 mm** (ou 2 barrettes 1×4) | 8 trous Ø1,0 mm |
 | J1 | **Embase ventilateur 4 broches** (Molex 47053, KK 2,54, Foxconn HF27040…) **ou simple barrette mâle 1×4 pas 2,54 mm**, en bout de carte | empreinte officielle KiCad `FanPinHeader_1x04` |
 | H1 | Trou de fixation M3 (Ø3,2 mm, non métallisé), au centre de la carte | — |
+| R1 | **Optionnel** : résistance 10 kΩ axiale (pull-up tachy externe) — ne la monter que si les RPM sont instables | 2 trous Ø0,9 mm, pas 7,62 mm |
 | — | Chutes de fil rigide ou queues de résistances pour monter U1/U2 | — |
 
 ## Connecteur ventilateur (J1) — standard Intel 4 fils
@@ -48,6 +49,8 @@ Brochage conforme à la spécification Intel « 4-Wire PWM Controlled Fans » (c
 | FAN_TACH | J1 broche 3 | U3 `RX`/GPIO3 | bande sud ; pull-up interne (`INPUT_PULLUP`) |
 
 `GPIO0`, `RST` et `TX` restent libres : l'ESP-01S embarque déjà des pull-ups 12 kΩ sur GPIO0/RST/CH_PD, le démarrage est donc sain sans composant externe.
+
+**R1 (optionnel)** : le tachymètre est en collecteur ouvert et s'appuie par défaut sur le pull-up interne de l'ESP (~30-50 kΩ, activé par le firmware). Si les RPM lus sont instables ou à zéro (câble très long, ventilateur capricieux), souder une 10 kΩ axiale sur l'emplacement `R1` sérigraphié entre le buck et le support ESP : elle relie `FAN_TACH` au 3,3 V. Dans tous les autres cas, laisser l'emplacement vide.
 
 Brochage du support U3 (vu de dessus, **antenne vers la droite**) — la sérigraphie rappelle chaque rangée au format `colonne ouest / colonne est` :
 

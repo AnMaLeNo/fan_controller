@@ -57,6 +57,12 @@ FOOTPRINTS = [
         ("OUT-", 50.2, 5.75,  "GND",  2.8, 1.5),
         ("OUT+", 50.2, 14.25, "+3V3", 2.8, 1.5),
     ]),
+    # Emplacement optionnel : pull-up tachy externe 10k (axiale, pas 7,62 mm)
+    # si le pull-up interne de l'ESP ne suffit pas (câble long, RPM instables).
+    ("R1", "R_Axial_P7.62mm_Option", [
+        ("1", 53.6,  16.6, "+3V3",     1.8, 0.9),
+        ("2", 61.22, 16.6, "FAN_TACH", 1.8, 0.9),
+    ]),
     ("U3", "ESP-01S_Socket_2x04_P2.54", [
         ("TX",    ESP_X0, ESP_ROWS[0], None,       1.7, 1.0),
         ("CH_PD", ESP_X0, ESP_ROWS[1], "+3V3",     1.7, 1.0),
@@ -92,6 +98,9 @@ TRACKS = [
                             (94.2, 8.73)]),
     ("FAN_PWM",  0.5, "F", [(67.54, 8.73), (70.3, 8.73), (70.3, 1.4),
                             (94.2, 1.4), (94.2, 6.19)]),
+    # Raccordement de l'emplacement R1 (pull-up tachy optionnel)
+    ("+3V3",     0.5, "F", [(52.4, 14.25), (52.4, 16.6), (53.6, 16.6)]),
+    ("FAN_TACH", 0.5, "F", [(61.22, 16.6), (70.8, 16.6)]),
 ]
 
 # Rectangles de sérigraphie : (x1, y1, x2, y2, épaisseur)
@@ -101,6 +110,7 @@ SILK_RECTS = [
     (34.0, 3.75, 51.7, 16.25, 0.15),   # contour module buck
     (63.2, 4.4, 69.34, 15.6, 0.15),    # corps du support 2x4
     (62.6, 2.85, 87.35, 17.15, 0.12),  # gabarit ESP-01S à plat (antenne à droite)
+    (54.6, 15.8, 60.2, 17.4, 0.12),    # corps de R1 (pull-up optionnel)
 ]
 
 # Textes : (texte, x, y, taille, rotation, justification h)
@@ -126,12 +136,14 @@ SILK_TEXTS = [
     ("ANT", 84.0, 10.0, 1.0, 0, "C"),
     ("ESP-01S", 66.2, 18.7, 0.9, 0, "L"),
     ("M3", 57.0, 13.4, 0.7, 0, "C"),
-    ("FAN CONTROLLER v1.2", 42.8, 18.8, 1.0, 0, "C"),
+    ("10k", 57.6, 15.1, 0.7, 0, "L"),
+    ("FAN CONTROLLER v1.3", 42.8, 18.8, 1.0, 0, "C"),
 ]
 
 REF_POS = {  # position des références (x, y, rotation)
     "U1": (1.8, 2.5, 0), "U2": (35.8, 2.2, 0),
     "U3": (64.2, 18.7, 0), "J1": (94.2, 17.3, 0),
+    "R1": (55.6, 15.1, 0),
 }
 
 NETS = ["GND", "VBUS", "+3V3", "FAN_PWM", "FAN_TACH"]
@@ -152,7 +164,7 @@ def build_board():
     tb = board.GetTitleBlock()
     tb.SetTitle("Fan Controller - carte porteuse ESP-01S / USB-C PD")
     tb.SetDate("2026-07-16")
-    tb.SetRevision("v1.2")
+    tb.SetRevision("v1.3")
 
     bds = board.GetDesignSettings()
     bds.m_CopperEdgeClearance = mm(0.3)
