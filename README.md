@@ -20,7 +20,7 @@ L'interface web fixe une consigne de vitesse (0-100 %) via un curseur ou des pre
 1. **Frontend Web (React / TypeScript / Vite) :** Curseur de vitesse, presets, RPM en temps réel. Servi par Nginx en production et relié à l'API via un proxy `/api`.
 2. **Backend API (Node.js / Fastify) :** `POST /api/fan` valide la consigne (`0-100`) et la publie sur le topic MQTT ; `GET /api/events` relaie les retours de l'ESP en SSE ; `GET /api/fan` expose le dernier état connu.
 3. **Broker MQTT (Eclipse Mosquitto) :** Infrastructure **partagée** entre tous les projets IoT du Raspberry (un seul broker par machine). Il vit dans le dépôt `~/mosquitto` ; ce projet s'y connecte en simple client via `host.docker.internal:1883` (surchargeable par `.env` : `MQTT_HOST`, `MQTT_PORT`).
-4. **Firmware ESP8266 (C++ / Arduino) :** Pilote le ventilateur en PWM 25 kHz (GPIO5) et compte les impulsions du tachymètre (GPIO4) sur une fenêtre de 1 s. À la réception d'une consigne, il l'applique et publie un acquittement.
+4. **Firmware ESP8266 (C++ / Arduino) :** Pilote le ventilateur en PWM 25 kHz (GPIO2, broche 4 du connecteur) et compte les impulsions du tachymètre (GPIO3 / RX, broche 3 du connecteur) sur une fenêtre de 1 s. À la réception d'une consigne, il l'applique et publie un acquittement.
 
 ## Topics MQTT
 
@@ -36,6 +36,23 @@ L'interface web fixe une consigne de vitesse (0-100 %) via un curseur ou des pre
 Le code source se trouve dans le dossier `esp8266/`. Le projet est configuré avec **PlatformIO**.
 - Copiez `config.ini.exemple` vers `config.ini` et ajoutez vos identifiants WiFi ainsi que l'IP de votre serveur MQTT (celle du Raspberry).
 - Compilez et téléversez le code C++ sur votre ESP8266.
+
+**Brochage** (connecteur ventilateur PWM 4 broches) :
+
+| Broche ventilateur | Signal | ESP8266 |
+|---|---|---|
+| 1 | GND | GND |
+| 2 | +12 V | — (alimentation externe) |
+| 3 | Tachymètre (collecteur ouvert) | GPIO3 (RX) |
+| 4 | PWM control 25 kHz | GPIO2 |
+
+> Le tachymètre occupe **RX**. La liaison série est donc ouverte en `SERIAL_TX_ONLY` :
+> les logs sortent normalement, mais l'ESP ne peut rien recevoir sur l'UART. Corollaire :
+> **débranchez le ventilateur avant un téléversement USB**, sinon ses impulsions
+> entrent en conflit avec les données envoyées par le programmateur sur RX.
+
+Un environnement de diagnostic `pwm_test` (rampe PWM seule, sans WiFi ni MQTT) permet
+d'isoler la chaîne ESP → PCB → ventilateur : `pio run -e pwm_test -t upload`.
 
 ### 2. Prérequis : le broker MQTT partagé
 Le broker Mosquitto est une infrastructure commune au Raspberry, gérée dans le dépôt `~/mosquitto`. Démarrez-le d'abord s'il ne tourne pas déjà :

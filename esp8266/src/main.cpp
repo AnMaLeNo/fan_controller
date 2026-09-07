@@ -16,9 +16,13 @@ const char* topic_state   = "bureau/fan/log";
 // tout abonné connaisse l'état courant dès sa souscription.
 const char* topic_status  = "bureau/fan/status";
 
-// Définition des constantes d'assignation matérielle
-const uint8_t PIN_PWM_VENTILATEUR = 5;
-const uint8_t PIN_TACHYMETRE = 4;
+// Définition des constantes d'assignation matérielle (câblage de la PCB)
+// Broche 4 du connecteur ventilateur (PWM control) -> GPIO2.
+const uint8_t PIN_PWM_VENTILATEUR = 2;
+// Broche 3 du connecteur ventilateur (tachymètre) -> GPIO3, soit RX de l'UART0.
+// La liaison série est donc ouverte en TX seul (cf. setup) pour rendre la
+// broche au GPIO ; les logs sortent, mais l'ESP ne peut plus rien recevoir.
+const uint8_t PIN_TACHYMETRE = 3;
 
 WiFiClient wifiNetworkClient;
 PubSubClient mqttClient(wifiNetworkClient);
@@ -83,9 +87,9 @@ void definirVitesse(int pourcentage) {
     // Interpolation linéaire vers la résolution du timer matériel (10 bits)
     int valeurPwm = map(pourcentage, 0, 100, 0, 1023);
 
-    // Configuration de la topologie de sortie et activation de la modulation
-    analogWriteMode(PIN_PWM_VENTILATEUR, valeurPwm, true);
-    analogWrite(PIN_PWM_VENTILATEUR, valeurPwm); // Directive de commutation activée
+    // Activation de la modulation. analogWrite() configure lui-même la broche
+    // en sortie push-pull, ce qu'attend l'entrée PWM du ventilateur.
+    analogWrite(PIN_PWM_VENTILATEUR, valeurPwm);
 
     vitesseCourante = pourcentage;
 }
@@ -245,13 +249,18 @@ void processNetworkFSM() {
 }
 
 void setup() {
-    Serial.begin(115200);
+    // TX seul : GPIO3 (RX) est câblé au tachymètre, l'UART ne doit pas le
+    // revendiquer. Serial.print reste disponible, Serial.read ne l'est plus.
+    Serial.begin(115200, SERIAL_8N1, SERIAL_TX_ONLY);
 
     // 2. Correction du dépassement de capacité par alignement de la plage
     analogWriteRange(1023);
 
     initialiserVentilateur();
-    pinMode(PIN_TACHYMETRE, INPUT);
+    // Le tachymètre est une sortie à collecteur ouvert : sans résistance de
+    // tirage, la ligne flotte et aucune impulsion n'est comptée. Le pull-up
+    // interne rend la mesure indépendante de la présence d'un tirage sur la PCB.
+    pinMode(PIN_TACHYMETRE, INPUT_PULLUP);
     attachInterrupt(digitalPinToInterrupt(PIN_TACHYMETRE), compterImpulsion, FALLING);
 
     // État nominal au démarrage : ventilateur à l'arrêt tant qu'aucune consigne
