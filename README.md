@@ -35,7 +35,7 @@ L'interface web fixe une consigne de vitesse (0-100 %) via un curseur ou des pre
 ### 1. Configuration du Hardware (ESP8266)
 Le code source se trouve dans le dossier `esp8266/`. Le projet est configuré avec **PlatformIO**.
 - Copiez `config.ini.exemple` vers `config.ini` et ajoutez vos identifiants WiFi ainsi que l'IP de votre serveur MQTT (celle du Raspberry).
-- Compilez et téléversez le code C++ sur votre ESP8266.
+- Compilez et téléversez le code C++ sur votre ESP8266. L'environnement par défaut `esp01s` cible l'ESP-01S de la carte porteuse (`hardware/`) : `pio run -t upload`. Avec un adaptateur USB sans reset automatique, placez l'ESP en mode programmation (GPIO0 à GND) **au branchement**. L'env `esp12e` reste disponible pour un module à 4 Mo de flash.
 
 **Brochage** (connecteur ventilateur PWM 4 broches) :
 
