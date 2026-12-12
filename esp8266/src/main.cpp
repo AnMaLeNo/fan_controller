@@ -5,8 +5,30 @@
 // Configuration
 const char* ssid = WIFI_SSID;
 const char* password = WIFI_PASS;
-const char* mqtt_server = MQTT_SERVER;
 const uint16_t mqtt_port = 1883;
+
+// Adresses du broker, séparées par des virgules, essayées tour à tour : le
+// broker peut changer d'adresse (ex. Raspberry joint en Ethernet ou en WiFi).
+// MQTT_SERVER (une seule adresse) reste accepté pour les anciens config.ini.
+#if defined(MQTT_SERVERS)
+const char* mqtt_servers_config = MQTT_SERVERS;
+#elif defined(MQTT_SERVER)
+const char* mqtt_servers_config = MQTT_SERVER;
+#else
+#error "Définir MQTT_SERVERS (ou MQTT_SERVER) dans config.ini"
+#endif
+const uint8_t MQTT_SERVERS_MAX = 4;
+// Copie découpée de la liste : PubSubClient garde le pointeur passé à
+// setServer(), le stockage doit donc vivre aussi longtemps que le programme.
+char mqttServersStorage[128];
+const char* mqttServers[MQTT_SERVERS_MAX];
+uint8_t mqttServerCount = 0;
+// Adresse en cours. Elle ne change qu'après un échec : une reconnexion
+// commence donc toujours par la dernière adresse qui a fonctionné.
+uint8_t mqttServerIndex = 0;
+// Échecs consécutifs dans le tour en cours ; le cooldown n'intervient
+// qu'une fois toutes les adresses essayées.
+uint8_t mqttFailuresInRound = 0;
 
 // Topiques MQTT
 const char* topic_command = "bureau/fan/speed/set";
@@ -63,6 +85,8 @@ const uint16_t MESSAGE_MAX_LENGTH = 8;
 void definirVitesse(int pourcentage);
 void handleTachymetre();
 void processNetworkFSM();
+void parseMqttServers();
+void useMqttServer(uint8_t index);
 
 // 3. Filtrage temporel actif en mémoire IRAM
 IRAM_ATTR void compterImpulsion() {
@@ -202,15 +226,25 @@ void processNetworkFSM() {
                 break;
             }
 
+            if (mqttServerCount == 0) {
+                Serial.println("Aucune adresse MQTT configurée. Bascule en Cooldown.");
+                lastNetworkAttempt = now;
+                netState = NET_COOLDOWN;
+                break;
+            }
+
             {
                 String clientId = "ESP8266Fan-" + WiFi.macAddress();
                 clientId.replace(":", "");
-                Serial.printf("Tentative MQTT %s:%u\n", mqtt_server, mqtt_port);
+                Serial.printf("Tentative MQTT %s:%u (adresse %u/%u)\n",
+                              mqttServers[mqttServerIndex], mqtt_port,
+                              mqttServerIndex + 1, mqttServerCount);
 
                 // Appel synchrone encapsulé - Blocage borné par le timeout LwIP/PubSubClient.
                 // Le Last Will (QoS 1, retenu) est déposé auprès du broker à la connexion.
                 if (mqttClient.connect(clientId.c_str(), topic_status, 1, true, "offline")) {
                     Serial.println("Connecté au serveur MQTT !");
+                    mqttFailuresInRound = 0;
                     // Message de naissance : annule l'éventuel "offline" retenu.
                     mqttClient.publish(topic_status, "online", true);
                     // L'API publie la consigne avec le flag retain : le broker
@@ -222,9 +256,17 @@ void processNetworkFSM() {
                     mqttClient.subscribe(topic_command, 1);
                     netState = NET_CONNECTED;
                 } else {
-                    Serial.printf("Echec MQTT rc=%d. Bascule en Cooldown.\n", mqttClient.state());
-                    lastNetworkAttempt = now;
-                    netState = NET_COOLDOWN;
+                    Serial.printf("Echec MQTT rc=%d.\n", mqttClient.state());
+                    // Adresse suivante, tout de suite tant que le tour n'est pas fini.
+                    useMqttServer((mqttServerIndex + 1) % mqttServerCount);
+                    if (++mqttFailuresInRound >= mqttServerCount) {
+                        // Tour complet en échec : on retombe sur l'adresse de
+                        // départ du tour, celle qui a fonctionné en dernier.
+                        Serial.println("Toutes les adresses MQTT ont échoué. Bascule en Cooldown.");
+                        mqttFailuresInRound = 0;
+                        lastNetworkAttempt = now;
+                        netState = NET_COOLDOWN;
+                    }
                 }
             }
             break;
@@ -248,6 +290,31 @@ void processNetworkFSM() {
     }
 }
 
+// Découpe mqtt_servers_config ("a,b,c") dans mqttServers, en ignorant les
+// espaces et les éléments vides ; au-delà de MQTT_SERVERS_MAX, le reste est ignoré.
+void parseMqttServers() {
+    strncpy(mqttServersStorage, mqtt_servers_config, sizeof(mqttServersStorage) - 1);
+    mqttServersStorage[sizeof(mqttServersStorage) - 1] = '\0';
+
+    mqttServerCount = 0;
+    for (char* item = strtok(mqttServersStorage, ","); item != nullptr; item = strtok(nullptr, ",")) {
+        while (*item == ' ') item++;
+        char* end = item + strlen(item);
+        while (end > item && end[-1] == ' ') *--end = '\0';
+        if (*item == '\0') continue;
+        if (mqttServerCount == MQTT_SERVERS_MAX) {
+            Serial.printf("Plus de %u adresses MQTT, le reste est ignoré.\n", MQTT_SERVERS_MAX);
+            break;
+        }
+        mqttServers[mqttServerCount++] = item;
+    }
+}
+
+void useMqttServer(uint8_t index) {
+    mqttServerIndex = index;
+    mqttClient.setServer(mqttServers[index], mqtt_port);
+}
+
 void setup() {
     // TX seul : GPIO3 (RX) est câblé au tachymètre, l'UART ne doit pas le
     // revendiquer. Serial.print reste disponible, Serial.read ne l'est plus.
@@ -267,7 +334,9 @@ void setup() {
     // n'est reçue (la consigne retenue par le broker arrive dès la connexion MQTT).
     definirVitesse(0);
 
-    mqttClient.setServer(mqtt_server, mqtt_port);
+    parseMqttServers();
+    Serial.printf("\n%u adresse(s) MQTT configurée(s)\n", mqttServerCount);
+    if (mqttServerCount > 0) useMqttServer(0);
     mqttClient.setCallback(callback);
 
     tempsPrecedent = millis();
