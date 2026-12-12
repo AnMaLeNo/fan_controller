@@ -2,4 +2,4 @@
 build_flags =
     -D WIFI_SSID='"Freebox-123"'
     -D WIFI_PASS='"123456789"'
-    -D MQTT_SERVER='"192.168.1.101"'
+    -D MQTT_SERVERS='"192.168.0.1,192.168.0.2"'
